@@ -260,6 +260,12 @@ bool scsi_device::scsi_pass_through_and_check(scsi_cmnd_io * iop,
 /////////////////////////////////////////////////////////////////////////////
 // nvme_device
 
+bool nvme_device::adjust_transfer_sizes(const nvme_cmd_in & /* in */,
+  unsigned & /* buffer_size */, unsigned & /* nvme_size */)
+{
+  return true;
+}
+
 bool nvme_device::set_nvme_err(nvme_cmd_out & out, unsigned status, const char * msg /* = 0 */)
 {
   out.status = status;

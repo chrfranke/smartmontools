@@ -59,7 +59,7 @@ bool nvme_read_smart_log(nvme_device * device, uint32_t nsid,
   nvme_smart_log & smart_log);
 
 // Read NVMe Self-test Log.
-bool nvme_read_self_test_log(nvme_device * device, uint32_t nsid,
+unsigned nvme_read_self_test_log(nvme_device * device, uint32_t nsid,
   nvme_self_test_log & self_test_log);
 
 // Start Self-test

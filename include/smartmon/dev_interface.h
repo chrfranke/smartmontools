@@ -743,6 +743,15 @@ public:
   unsigned get_nsid() const
     { return m_nsid; }
 
+  /// Adjust transfer sizes to the limits of a NVMe pass-through layer.
+  /// 'buffer_size' is the size requested from the pass-through layer.
+  /// 'nvme_size' is the size requested from the device.
+  /// Both are set to the requested size before the function is called.
+  /// Return false if the NVMe command is unsupported.
+  /// The default implementation leaves both values unchanged and returns true.
+  virtual bool adjust_transfer_sizes(const nvme_cmd_in & in, unsigned & buffer_size,
+    unsigned & nvme_size);
+
 protected:
   /// Hide/unhide NVMe interface.
   void hide_nvme(bool hide = true)
