@@ -165,11 +165,42 @@ bool nvme_read_id_ns(nvme_device * device, unsigned nsid, nvme_id_ns & id_ns)
   return true;
 }
 
-static bool nvme_read_log_page_1(nvme_device * device, unsigned nsid,
+static unsigned adjust_transfer_sizes(nvme_device * device, nvme_cmd_in & in,
+  unsigned offset, std::vector<uint8_t> & temp_buffer)
+{
+  unsigned buffer_size = in.size, nvme_size = in.size;
+  if (!device->adjust_transfer_sizes(in, buffer_size, nvme_size))
+    return 0;
+  if (buffer_size == in.size && nvme_size == in.size)
+    return in.size;
+
+  if (nvme_debugmode)
+    lib_printf(" [NVMe sizes adjusted: size=0x%04x => buffer_size=0x%04x, nvme_size=0x%04x]\n",
+      in.size, buffer_size, nvme_size);
+
+  if (!(   nvme_size <= buffer_size
+        && (nvme_size == in.size || (nvme_size < in.size && !offset))))
+    return device->set_err(EINVAL, "Invalid NVMe size adjustment");
+
+  if (nvme_size < in.size)
+    in.cdw10 = (in.cdw10 & 0x0000ffff) | (((nvme_size / 4) - 1) << 16);
+  if (buffer_size != in.size) {
+    if (buffer_size > in.size) {
+      temp_buffer.resize(buffer_size);
+      in.buffer = temp_buffer.data();
+    }
+    in.size = buffer_size;
+  }
+  return nvme_size;
+}
+
+static unsigned nvme_read_log_page_1(nvme_device * device, unsigned nsid,
   unsigned char lid, void * data, unsigned size, unsigned offset = 0)
 {
-  if (!(4 <= size && size <= 0x1000 && !(size % 4) && !(offset % 4)))
-    return device->set_err(EINVAL, "Invalid NVMe log size %u or offset %u", size, offset);
+  if (!(4 <= size && size <= 0x1000 && !(size % 4) && !(offset % 4))) {
+    device->set_err(EINVAL, "Invalid NVMe log size %u or offset %u", size, offset);
+    return 0;
+  }
 
   memset(data, 0, size);
   nvme_cmd_in in;
@@ -178,7 +209,18 @@ static bool nvme_read_log_page_1(nvme_device * device, unsigned nsid,
   in.cdw10 = lid | (((size / 4) - 1) << 16);
   in.cdw12 = offset; // LPOL, NVMe 1.2.1
 
-  return nvme_pass_through(device, in);
+  std::vector<uint8_t> temp_buffer{};
+  unsigned new_size = adjust_transfer_sizes(device, in, offset, temp_buffer);
+  if (!new_size)
+    return 0;
+
+  if (!nvme_pass_through(device, in))
+    return 0;
+
+  if (temp_buffer.size() > size)
+    memcpy(data, temp_buffer.data(), size);
+
+  return new_size;
 }
 
 // Read NVMe log page with identifier LID.
@@ -197,8 +239,12 @@ unsigned nvme_read_log_page(nvme_device * device, unsigned nsid, unsigned char l
     bs = size - n;
     if (bs > 0x1000)
       bs = 0x1000;
-    if (!nvme_read_log_page_1(device, nsid, lid, (char *)data + n, bs, offset + n))
+    unsigned nr = nvme_read_log_page_1(device, nsid, lid, (char *)data + n, bs, offset + n);
+    if (nr < bs) {
+      // Error or truncated read
+      n += nr;
       break;
+    }
   }
 
   return n;
@@ -227,14 +273,29 @@ bool nvme_read_smart_log(nvme_device * device, uint32_t nsid, nvme_smart_log & s
 }
 
 // Read NVMe Self-test Log.
-bool nvme_read_self_test_log(nvme_device * device, uint32_t nsid,
+unsigned nvme_read_self_test_log(nvme_device * device, uint32_t nsid,
   nvme_self_test_log & self_test_log)
 {
-  if (!nvme_read_log_page_1(device, nsid, 0x06, &self_test_log, sizeof(self_test_log)))
-    return false;
+  unsigned n = nvme_read_log_page_1(device, nsid, 0x06, &self_test_log, sizeof(self_test_log));
+  if (!n)
+    return 0;
+
+  unsigned read_entries = nvme_num_self_test_results;
+  if (n < sizeof(self_test_log)) {
+    if (n <= offsetof(nvme_self_test_log, results))
+      read_entries = 0;
+    else
+      read_entries = ((n - offsetof(nvme_self_test_log, results))) / sizeof(self_test_log.results[0]);
+    if (!read_entries) {
+      device->set_err(EIO, "Self-test log entries missing");
+      return 0;
+    }
+    // Clear possible incomplete entry
+    self_test_log.results[read_entries] = {};
+  }
 
   nvme_if_be_byteswap_inplace(self_test_log);
-  return true;
+  return read_entries;
 }
 
 // Start Self-test
@@ -578,8 +639,8 @@ void nvme_if_be_byteswap_inplace(nvme_self_test_log & self_test_log)
   if /*constexpr*/(!byteorder_is_big_endian)
     return;
 
-  for (int i = 0; i < 20; i++)
-    byteswap_inplace(self_test_log.results[i].nsid);
+  for (nvme_self_test_result & r : self_test_log.results)
+    byteswap_inplace(r.nsid);
 }
 
 SMARTMON_END_VERSION_NAMESPACE

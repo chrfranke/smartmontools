@@ -210,6 +210,9 @@ public:
 
   virtual bool nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out & out) override;
 
+  virtual bool adjust_transfer_sizes(const nvme_cmd_in & in, unsigned & buffer_size,
+    unsigned & nvme_size) override;
+
 private:
   enum {
     proto_nvm_cmd = 0x0, proto_non_data = 0x1, proto_dma_in = 0x2,
@@ -229,6 +232,24 @@ sntjmicron_device::~sntjmicron_device()
 {
 }
 
+bool sntjmicron_device::adjust_transfer_sizes(const nvme_cmd_in & in, unsigned & buffer_size,
+  unsigned & nvme_size)
+{
+  // Get Log causes controller to hang or return bogus data if size > 0x0200
+  // (see also GH issues #256 and #648).  Truncate known logs and reject other logs.
+  // Allow override with '-T permissive'.
+  constexpr unsigned max_log_size = 0x0200;
+  if (in.opcode == nvme_admin_get_log_page && in.size > max_log_size && !is_permissive()) {
+    unsigned lid = in.cdw10 & 0xff;
+    if (!(lid == 0x01 /* Error */ || lid == 0x06 /* Self-test */))
+      return set_err(ENOSYS, "NVMe Get Log Page with LID=0x%02x and size=0x%04x not supported [JMicron]"
+        " (override with '-T permissive' option)", lid, in.size);
+    buffer_size = nvme_size = max_log_size;
+    set_err(EINVAL, "truncated to prevent device reset [JMicron]");
+  }
+  return true;
+}
+
 // cdb[0]: ATA PASS THROUGH (12) SCSI command opcode byte (0xa1)
 // cdb[1]: [ is admin cmd: 1 ] [ protocol : 7 ]
 // cdb[2]: reserved
@@ -246,40 +267,6 @@ bool sntjmicron_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out &
   /* Only admin commands used */
   constexpr bool admin = true;
 
-  // Get Log causes controller to hang or return bogus data if size > 0x0200
-  // (see also GH issues #256 and #648).  Truncate known logs and reject other logs.
-  // Allow override with '-T permissive'.
-  unsigned size = in.size;
-  unsigned log_size = size;
-  unsigned cdw10 = in.cdw10;
-  constexpr unsigned max_log_size = 0x0200;
-  if (in.opcode == nvme_admin_get_log_page && size > max_log_size && !is_permissive()) {
-    const char * warnmsg;
-    const char * ovrmsg = (nvme_debugmode ? " (override with '-T permissive' option)" : "");
-    unsigned lid = cdw10 & 0xff;
-    if (lid == 0x01) {
-      constexpr unsigned sz = 8 * sizeof(nvme_error_log_page);
-      SMARTMON_STATIC_ASSERT(sz == max_log_size);
-      log_size = sz;
-      warnmsg = "Error Information truncated to 8 entries";
-    }
-    else if (lid == 0x06) {
-      constexpr unsigned sz = sizeof(nvme_self_test_log) - (20 - 18) * sizeof(nvme_self_test_result);
-      SMARTMON_STATIC_ASSERT(sz == 0x01fc && sz < max_log_size);
-      log_size = sz;
-      warnmsg = "Self-test Log truncated to 18 entries";
-    }
-    else {
-      return set_err(ENOSYS, "NVMe Get Log Page with LID=0x%02x and size=0x%04x not supported%s",
-                     lid, size, ovrmsg);
-    }
-    size = max_log_size;
-    cdw10 = lid | (((size / 4) - 1) << 16);
-    if (nvme_debugmode)
-      lib_printf(" [Changed: size=0x%04x, cdw10=0x%08x]\n", size, cdw10);
-    lib_printf("Warning: %s to prevent device reset%s\n", warnmsg, ovrmsg);
-  }
-
   // 1: "NVM Command Set Payload"
   {
     unsigned char cdb[SNT_JMICRON_CDB_LEN] = { 0 };
@@ -295,7 +282,7 @@ bool sntjmicron_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out &
     // nvm_cmd[4-5]: reserved
     // nvm_cmd[6-7]: metadata pointer
     // nvm_cmd[8-11]: data ptr (?)
-    nvm_cmd[12] = cdw10;
+    nvm_cmd[12] = in.cdw10;
     nvm_cmd[13] = in.cdw11;
     nvm_cmd[14] = in.cdw12;
     nvm_cmd[15] = in.cdw13;
@@ -336,17 +323,17 @@ bool sntjmicron_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out &
         break;
       case nvme_cmd_in::data_out:
         cdb[1] = (admin ? 0x80 : 0x00) | proto_dma_out;
-        sg_put_unaligned_be24(size, &cdb[3]);
+        sg_put_unaligned_be24(in.size, &cdb[3]);
         io_data.dxfer_dir = DXFER_TO_DEVICE;
         io_data.dxferp = (uint8_t *)in.buffer;
-        io_data.dxfer_len = size;
+        io_data.dxfer_len = in.size;
         break;
       case nvme_cmd_in::data_in:
         cdb[1] = (admin ? 0x80 : 0x00) | proto_dma_in;
-        sg_put_unaligned_be24(size, &cdb[3]);
+        sg_put_unaligned_be24(in.size, &cdb[3]);
         io_data.dxfer_dir = DXFER_FROM_DEVICE;
         io_data.dxferp = (uint8_t *)in.buffer;
-        io_data.dxfer_len = size;
+        io_data.dxfer_len = in.size;
         memset(in.buffer, 0, in.size);
         break;
       case nvme_cmd_in::data_io:
@@ -358,10 +345,6 @@ bool sntjmicron_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out &
     if (!scsidev->scsi_pass_through_and_check(&io_data,
          "sntjmicron_device::nvme_pass_through:Data: "))
       return set_err(scsidev->get_err());
-
-    if (in.direction() == nvme_cmd_in::data_in && log_size < size)
-      // Clear truncated log entry
-      memset(reinterpret_cast<uint8_t *>(in.buffer) + log_size, 0, size - log_size);
   }
 
   // 3: "Return Response Information"

@@ -4379,8 +4379,7 @@ static int check_nvme_self_test_log(uint32_t nsid, const nvme_self_test_log & se
   hour = 0;
   int errcnt = 0;
 
-  for (unsigned i = 0; i < 20; i++) {
-    const nvme_self_test_result & r = self_test_log.results[i];
+  for (const nvme_self_test_result & r : self_test_log.results) {
     uint8_t op = r.self_test_status >> 4;
     uint8_t res = r.self_test_status & 0xf;
     if (!op || res == 0xf)
