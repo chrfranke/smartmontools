@@ -3,7 +3,7 @@
  *
  * Home page of code is: https://www.smartmontools.org
  *
- * Copyright (C) 2016-2025 Christian Franke
+ * Copyright (C) 2016-2026 Christian Franke
  *
  * Originally based on <linux/nvme.h>:
  *   Copyright (C) 2011-2014 Intel Corporation
@@ -226,11 +226,13 @@ struct nvme_self_test_result {
 SMARTMON_ASSERT_SIZEOF(nvme_self_test_result, 28);
 
 // Figure 212 of NVM Express(TM) Base Specification, revision 2.0a, July 2021
+constexpr unsigned nvme_num_self_test_results = 20;
+
 struct nvme_self_test_log {
   uint8_t   current_operation;
   uint8_t   current_completion;
   uint8_t   rsvd2[2];
-  nvme_self_test_result results[20]; // [0] = newest
+  nvme_self_test_result results[nvme_num_self_test_results]; // [0] = newest
 };
 SMARTMON_ASSERT_SIZEOF(nvme_self_test_log, 564);
 

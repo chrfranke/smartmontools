@@ -578,8 +578,8 @@ void nvme_if_be_byteswap_inplace(nvme_self_test_log & self_test_log)
   if /*constexpr*/(!byteorder_is_big_endian)
     return;
 
-  for (int i = 0; i < 20; i++)
-    byteswap_inplace(self_test_log.results[i].nsid);
+  for (nvme_self_test_result & r : self_test_log.results)
+    byteswap_inplace(r.nsid);
 }
 
 SMARTMON_END_VERSION_NAMESPACE

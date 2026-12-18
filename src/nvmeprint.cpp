@@ -692,7 +692,7 @@ static void print_self_test_log(const nvme_self_test_log & self_test_log, unsign
   jout("\n");
 
   int cnt = 0;
-  for (unsigned i = 0; i < 20; i++) {
+  for (unsigned i = 0; i < nvme_num_self_test_results; i++) {
     const nvme_self_test_result & r = self_test_log.results[i];
     uint8_t op = r.self_test_status >> 4;
     uint8_t res = r.self_test_status & 0xf;
